@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.2
+
+- Added Intel CPU Package Temperature through the optional signed PawnIO driver.
+- Added per-SSD temperature and read/write speeds through native Windows APIs; HDDs are excluded.
+- Added CPU sensor source/error details and SSD readings to settings diagnostics.
+- Arranged CPU, RAM, GPU, SSD, and Network in one horizontal row; Network remains last vertically.
+- Added hardware/SSD separators and improved rounded-corner strokes.
+- Replaced Layout, Always On Top, and Lock Position submenus with direct checked toggles on the widget and all tray icons.
+- Kept widget height adaptive to content, with SSD temperatures sampled every 10 seconds.
+- Included the signed IntelMSR module from PawnIO.Modules 0.2.12 with its third-party license.
+
 ## 1.0.1
 
 - Fixed network speed readings to account for actual time between samples.

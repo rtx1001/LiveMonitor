@@ -70,11 +70,11 @@ function adjustWidgetHeightForContent() {
     return;
   }
   if (mode !== 'horizontal') return;
-  const rowCounts = [...document.querySelectorAll('.hardware-section:not(.is-hidden)')]
-    .map((section) => section.querySelectorAll('.data-row:not(.is-hidden)').length);
-  const maxRows = Math.max(0, ...rowCounts);
-  const desiredHeight = Math.max(140, 50 + maxRows * 22);
-  window.electronAPI.adjustWidgetHeight(desiredHeight).catch(() => {});
+  const container = document.querySelector('.gadget-container');
+  if (container) {
+    window.electronAPI.adjustWidgetHeight(Math.ceil(container.getBoundingClientRect().height)).catch(() => {});
+    return;
+  }
 }
 
 function updateHardware(data) {
@@ -140,7 +140,51 @@ function updateHardware(data) {
     setText('net-down', `${data.network.rx} KB/s`);
   }
 
+  if (Array.isArray(data.ssds)) updateSsds(data.ssds);
+
   adjustWidgetHeightForContent();
+}
+
+function updateSsds(disks) {
+  const list = $('ssd-list');
+  if (!list) return;
+  const ids = new Set(disks.map(disk => String(disk.id)));
+  for (const child of [...list.children]) {
+    if (!ids.has(child.dataset.diskId)) child.remove();
+  }
+  const rate = value => hasMetric(value)
+    ? `${(Number(value) / (1024 * 1024)).toFixed(1)} MB/s` : '--';
+  for (const disk of disks) {
+    let item = [...list.children].find(child => child.dataset.diskId === String(disk.id));
+    if (!item) {
+      item = document.createElement('div');
+      item.className = 'ssd-item';
+      item.dataset.diskId = String(disk.id);
+      const title = document.createElement('div');
+      title.className = 'ssd-name';
+      item.append(title);
+      for (const label of ['Temperature', 'Read', 'Write']) {
+        const row = document.createElement('div');
+        row.className = 'data-row';
+        const name = document.createElement('span');
+        name.className = 'label';
+        name.textContent = label;
+        const value = document.createElement('span');
+        value.className = 'value';
+        row.append(name, value);
+        item.append(row);
+      }
+      list.append(item);
+    }
+    item.firstChild.textContent = disk.name || `SSD ${disk.id}`;
+    item.firstChild.title = disk.name || '';
+    const rows = item.querySelectorAll('.data-row');
+    rows[0].classList.toggle('is-hidden', !hasMetric(disk.temperature));
+    rows[0].lastChild.textContent = hasMetric(disk.temperature) ? formatTemp(disk.temperature) : '--';
+    rows[1].lastChild.textContent = rate(disk.readBytesPerSec);
+    rows[2].lastChild.textContent = rate(disk.writeBytesPerSec);
+  }
+  setSectionVisible('.storage-section', disks.length > 0);
 }
 
 function generateTrayIcon(id, text, color, tooltip) {

@@ -16,11 +16,19 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, Networks, RefreshKind, System};
 use tauri::{
     image::Image,
-    menu::{ContextMenu, Menu, MenuItemBuilder, PredefinedMenuItem, Submenu},
+    menu::{CheckMenuItemBuilder, ContextMenu, Menu, MenuItemBuilder, PredefinedMenuItem},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Listener, Manager, WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+#[cfg(target_os = "windows")]
+mod sensors;
+
+#[cfg(target_os = "windows")]
+static CPU_SENSOR: OnceLock<Mutex<Result<sensors::CpuMonitor, String>>> = OnceLock::new();
+#[cfg(target_os = "windows")]
+static SSD_READINGS: OnceLock<Mutex<Vec<sensors::SsdReading>>> = OnceLock::new();
 
 static HOST_SYSTEM: OnceLock<Mutex<System>> = OnceLock::new();
 static NVML_STATE: OnceLock<Mutex<Option<NvmlApi>>> = OnceLock::new();
@@ -476,6 +484,13 @@ fn query_host_metrics(system: &mut System) -> (u64, u64, f32) {
 }
 
 fn query_cpu_sensor_metrics() -> CpuSensorMetrics {
+    #[cfg(target_os = "windows")]
+    if let Ok(sensor) = CPU_SENSOR.get_or_init(|| Mutex::new(sensors::CpuMonitor::open())).lock() {
+        return CpuSensorMetrics {
+            temperature_c: sensor.as_ref().ok().and_then(|sensor| sensor.temperature()),
+            fan_rpm: None,
+        };
+    }
     CpuSensorMetrics::default()
 }
 
@@ -612,8 +627,8 @@ fn detect_generic_gpu_name() -> Option<String> {
 fn layout_size(mode: &str) -> (f64, f64) {
     match mode {
         "vertical" => (260.0, 410.0),
-        "horizontal" => (877.0, 140.0),
-        _ => (877.0, 140.0),
+        "horizontal" => (1100.0, 140.0),
+        _ => (1100.0, 140.0),
     }
 }
 
@@ -678,26 +693,14 @@ fn placeholder_icon_rgba(color: [u8; 4]) -> Image<'static> {
 }
 
 fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let current = app.state::<AppState>().settings.lock().unwrap().clone();
     let settings = MenuItemBuilder::with_id("settings", "Settings").build(app)?;
-    let vertical = MenuItemBuilder::with_id("layout_vertical", "Vertical").build(app)?;
-    let horizontal = MenuItemBuilder::with_id("layout_horizontal", "Horizontal").build(app)?;
-    let layout = Submenu::with_items(app, "Layout", true, &[&vertical, &horizontal])?;
-    let always_on_top_on = MenuItemBuilder::with_id("always_on_top_on", "On").build(app)?;
-    let always_on_top_off = MenuItemBuilder::with_id("always_on_top_off", "Off").build(app)?;
-    let always_on_top = Submenu::with_items(
-        app,
-        "Always On Top",
-        true,
-        &[&always_on_top_on, &always_on_top_off],
-    )?;
-    let lock_position_on = MenuItemBuilder::with_id("lock_position_on", "On").build(app)?;
-    let lock_position_off = MenuItemBuilder::with_id("lock_position_off", "Off").build(app)?;
-    let lock_position = Submenu::with_items(
-        app,
-        "Lock Position",
-        true,
-        &[&lock_position_on, &lock_position_off],
-    )?;
+    let layout = CheckMenuItemBuilder::with_id("toggle_vertical_layout", "Vertical Layout")
+        .checked(current.layout_mode == "vertical").build(app)?;
+    let always_on_top = CheckMenuItemBuilder::with_id("toggle_always_on_top", "Always On Top")
+        .checked(current.always_on_top).build(app)?;
+    let lock_position = CheckMenuItemBuilder::with_id("toggle_lock_position", "Lock Position")
+        .checked(current.lock_position).build(app)?;
     let reset_widget_location =
         MenuItemBuilder::with_id("reset_widget_location", "Reset widget location").build(app)?;
     let toggle = MenuItemBuilder::with_id("toggle_gadget", "Show/Hide Gadget").build(app)?;
@@ -721,7 +724,11 @@ fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
 fn ensure_tray(app: &AppHandle, id: &str, tooltip: &str, show: bool) {
     if show {
-        if app.tray_by_id(id).is_none() {
+        if let Some(tray) = app.tray_by_id(id) {
+            if let Ok(menu) = build_tray_menu(app) {
+                let _ = tray.set_menu(Some(menu));
+            }
+        } else {
             if let Ok(menu) = build_tray_menu(app) {
                 let _ = TrayIconBuilder::with_id(id)
                     .tooltip(tooltip)
@@ -981,6 +988,32 @@ fn get_diagnostics(state: tauri::State<'_, AppState>) -> serde_json::Value {
     let generic_gpu_name = detect_generic_gpu_name().map(|name| normalize_gpu_name(&name));
     let gpu_metrics = query_gpu_memory_metrics();
     let cpu_sensors = query_cpu_sensor_metrics();
+    #[cfg(target_os = "windows")]
+    let cpu_source = CPU_SENSOR.get_or_init(|| Mutex::new(sensors::CpuMonitor::open()))
+        .lock().map(|sensor| match sensor.as_ref() {
+            Ok(_) if cpu_sensors.temperature_c.is_some() => "PawnIO / Intel package DTS".to_string(),
+            Ok(_) => "PawnIO: package reading unavailable".to_string(),
+            Err(error) => error.clone(),
+        }).unwrap_or_else(|_| "CPU sensor unavailable".to_string());
+    #[cfg(not(target_os = "windows"))]
+    let cpu_source = "CPU sensor unsupported".to_string();
+    #[cfg(target_os = "windows")]
+    let ssd_items = {
+        let disks = SSD_READINGS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
+        if disks.is_empty() {
+            vec![diagnostic_item("SSD", "No SSD detected or storage access unavailable", "off")]
+        } else {
+            disks.iter().flat_map(|disk| [
+                diagnostic_item(&disk.name, disk.temperature.map(|value| format!("{value:.0} C / Windows storage API"))
+                    .unwrap_or_else(|| "Temperature unavailable".to_string()), diagnostic_status(disk.temperature.is_some())),
+                diagnostic_item("Read / Write", if disk.read_bytes_per_sec.is_some() && disk.write_bytes_per_sec.is_some() {
+                    "Windows disk performance counters"
+                } else { "Unavailable or waiting for next sample" }, diagnostic_status(disk.read_bytes_per_sec.is_some() && disk.write_bytes_per_sec.is_some()))
+            ]).collect::<Vec<_>>()
+        }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let ssd_items = vec![diagnostic_item("SSD", "Windows backend only", "off")];
     let networks = Networks::new_with_refreshed_list();
     let network_count = networks.iter().count();
 
@@ -1022,7 +1055,7 @@ fn get_diagnostics(state: tauri::State<'_, AppState>) -> serde_json::Value {
                 "title": "Sensors",
                 "items": [
                     diagnostic_item("CPU Load", "sysinfo", "ok"),
-                    diagnostic_item("CPU Temp", if cpu_sensors.temperature_c.is_some() { "Available" } else { "Unavailable" }, diagnostic_status(cpu_sensors.temperature_c.is_some())),
+                    diagnostic_item("CPU Package Temp", cpu_source, diagnostic_status(cpu_sensors.temperature_c.is_some())),
                     diagnostic_item("CPU Fan", if cpu_sensors.fan_rpm.is_some() { "Available" } else { "Unavailable" }, diagnostic_status(cpu_sensors.fan_rpm.is_some())),
                     diagnostic_item("GPU Memory", format_mb(gpu_total_mb), diagnostic_status(gpu_total_mb > 0)),
                     diagnostic_item("GPU Temp", if gpu_metrics.temperature_c.is_some() { "NVML" } else { "Unavailable" }, diagnostic_status(gpu_metrics.temperature_c.is_some())),
@@ -1031,6 +1064,10 @@ fn get_diagnostics(state: tauri::State<'_, AppState>) -> serde_json::Value {
                     diagnostic_item("GPU Fan", if gpu_metrics.fan_percent.is_some() { "NVML / nvidia-smi" } else { "Unavailable" }, diagnostic_status(gpu_metrics.fan_percent.is_some())),
                     diagnostic_item("Network Speed", "sysinfo", diagnostic_status(network_count > 0))
                 ]
+            },
+            {
+                "title": "SSD",
+                "items": ssd_items
             },
             {
                 "title": "Read Mode",
@@ -1156,6 +1193,7 @@ fn snap_layout(mode: String, app: AppHandle, state: tauri::State<'_, AppState>) 
     state.save();
     let settings_snapshot = state.settings.lock().unwrap().clone();
     let _ = app.emit("settings-updated", settings_snapshot);
+    update_trays_visibility(&app);
 }
 
 #[tauri::command]
@@ -1165,7 +1203,9 @@ fn adjust_widget_height(height: u32, app: AppHandle, state: tauri::State<'_, App
     };
     let mode = state.settings.lock().unwrap().layout_mode.clone();
     let (width, base_height) = layout_size(&mode);
-    let max_height = if mode == "vertical" { 900.0 } else { 260.0 };
+    let max_height = window.current_monitor().ok().flatten().map(|monitor| {
+        monitor.work_area().size.height as f64 / monitor.scale_factor()
+    }).unwrap_or(900.0);
     let min_height = if mode == "vertical" {
         1.0
     } else {
@@ -1204,7 +1244,9 @@ fn update_tray_icon(
 }
 
 fn start_hardware_monitor(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        let mut storage = sensors::StorageMonitor::default();
         let system = HOST_SYSTEM.get_or_init(|| {
             Mutex::new(System::new_with_specifics(
                 RefreshKind::new()
@@ -1216,7 +1258,7 @@ fn start_hardware_monitor(app: AppHandle) {
         if let Ok(mut sys) = system.lock() {
             sys.refresh_cpu();
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        std::thread::sleep(Duration::from_millis(500));
 
         let mut networks = Networks::new_with_refreshed_list();
         let mut last_network_sample = Instant::now();
@@ -1227,7 +1269,7 @@ fn start_hardware_monitor(app: AppHandle) {
                 Err(_) => None,
             };
             let Some((available_memory, total_memory, cpu_percent)) = metrics else {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                std::thread::sleep(Duration::from_secs(2));
                 continue;
             };
 
@@ -1244,6 +1286,14 @@ fn start_hardware_monitor(app: AppHandle) {
 
             let gpu_memory = query_gpu_memory_metrics();
             let cpu_sensors = query_cpu_sensor_metrics();
+            #[cfg(target_os = "windows")]
+            let ssds = storage.sample();
+            #[cfg(target_os = "windows")]
+            if let Ok(mut readings) = SSD_READINGS.get_or_init(|| Mutex::new(Vec::new())).lock() {
+                *readings = ssds.clone();
+            }
+            #[cfg(not(target_os = "windows"))]
+            let ssds: Vec<serde_json::Value> = Vec::new();
             let (identity, settings) = {
                 let state = app.state::<AppState>();
                 let identity = state.identity.lock().unwrap().clone();
@@ -1297,11 +1347,12 @@ fn start_hardware_monitor(app: AppHandle) {
                     "tx": format!("{:.1}", net_tx as f64 / 1024.0 / network_elapsed),
                     "rx": format!("{:.1}", net_rx as f64 / 1024.0 / network_elapsed)
                 },
+                "ssds": ssds,
                 "settings": settings
             });
 
             let _ = app.emit("hardware-data", payload);
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            std::thread::sleep(Duration::from_secs(2));
         }
     });
 }
@@ -1382,37 +1433,35 @@ fn main() {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "settings" => open_or_focus_settings(app),
 
-            "layout_vertical" => {
-                snap_layout("vertical".to_string(), app.clone(), app.state::<AppState>());
+            "toggle_vertical_layout" => {
+                let mode = if app.state::<AppState>().settings.lock().unwrap().layout_mode == "vertical" {
+                    "horizontal"
+                } else { "vertical" };
+                snap_layout(mode.to_string(), app.clone(), app.state::<AppState>());
             }
-            "layout_horizontal" => {
-                snap_layout(
-                    "horizontal".to_string(),
-                    app.clone(),
-                    app.state::<AppState>(),
-                );
-            }
-            "always_on_top_on" | "always_on_top_off" => {
-                let enabled = event.id().as_ref() == "always_on_top_on";
+            "toggle_always_on_top" => {
                 let state = app.state::<AppState>();
-                {
+                let enabled = {
                     let mut settings = state.settings.lock().unwrap();
-                    settings.always_on_top = enabled;
-                }
+                    settings.always_on_top = !settings.always_on_top;
+                    settings.always_on_top
+                };
                 state.save();
                 apply_always_on_top(app, enabled);
                 update_trays_visibility(app);
+                let settings_snapshot = state.settings.lock().unwrap().clone();
+                let _ = app.emit("settings-updated", settings_snapshot);
             }
-            "lock_position_on" | "lock_position_off" => {
-                let enabled = event.id().as_ref() == "lock_position_on";
+            "toggle_lock_position" => {
                 let state = app.state::<AppState>();
                 {
                     let mut settings = state.settings.lock().unwrap();
-                    settings.lock_position = enabled;
+                    settings.lock_position = !settings.lock_position;
                 }
                 state.save();
                 let settings_snapshot = state.settings.lock().unwrap().clone();
                 let _ = app.emit("settings-updated", settings_snapshot);
+                update_trays_visibility(app);
             }
             "reset_widget_location" => reset_widget_location(app),
             "toggle_gadget" => toggle_main_window(app),

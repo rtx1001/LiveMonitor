@@ -2,7 +2,7 @@
   --bg-color: #131314;
   --surface: #1e1f20;
   --surface-deep: #101113;
-  --border: #282a2c;
+  --border: #383a3d;
   --text-primary: #e3e3e3;
   --text-secondary: #9aa0a6;
   --accent-color: #a8c7fa;
@@ -27,12 +27,13 @@ body {
 }
 
 .gadget-container {
+  position: relative;
   width: 100vw;
   height: 100vh;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--accent-color) 30%, transparent);
+  border: 1px solid transparent;
   border-radius: 10px;
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 34%),
@@ -41,6 +42,17 @@ body {
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 
+}
+
+/* Paint the stroke above the translucent surface, including its rounded corners. */
+.gadget-container::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 1px solid color-mix(in srgb, var(--accent-color) 30%, transparent);
+  border-radius: 9px;
+  pointer-events: none;
 }
 
 .hardware-section {
@@ -241,23 +253,23 @@ body {
 
 :root[data-layout="horizontal"] .gadget-container {
   display: grid;
-  grid-template-areas: "cpu ram gpu network";
-  grid-template-columns: repeat(4, 1fr);
+  height: auto;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   align-items: stretch;
   gap: 0;
   padding: 8px 12px;
 }
-
-:root[data-layout="horizontal"] .cpu-section { grid-area: cpu; }
-:root[data-layout="horizontal"] .ram-section { grid-area: ram; }
-:root[data-layout="horizontal"] .gpu-section { grid-area: gpu; }
-:root[data-layout="horizontal"] .network-section { grid-area: network; }
 
 :root[data-layout="horizontal"] .hardware-section {
   padding: 7px 8px;
   border-right: 1px solid var(--border);
   justify-content: flex-start;
   gap: 4px;
+}
+
+:root[data-layout="horizontal"] .drag-handle {
+  display: none;
 }
 
 :root[data-layout="horizontal"] .hardware-section:first-child {
@@ -276,21 +288,6 @@ body {
   margin-bottom: 3px;
   font-size: 13px;
   line-height: 18px;
-}
-
-:root[data-layout="horizontal"] .gadget-container:has(.gpu-section.is-hidden) {
-  grid-template-areas: "cpu ram network";
-  grid-template-columns: repeat(3, 1fr);
-}
-
-:root[data-layout="horizontal"] .gadget-container:has(.network-section.is-hidden) {
-  grid-template-areas: "cpu ram gpu";
-  grid-template-columns: repeat(3, 1fr);
-}
-
-:root[data-layout="horizontal"] .gadget-container:has(.gpu-section.is-hidden):has(.network-section.is-hidden) {
-  grid-template-areas: "cpu ram";
-  grid-template-columns: repeat(2, 1fr);
 }
 
 :root[data-layout="horizontal"] .data-row {
@@ -363,3 +360,9 @@ body {
 :root[data-layout="vertical"] .data-row:not(:has(.progress-bar-container)) {
   grid-template-columns: minmax(98px, 1fr) minmax(64px, auto);
 }
+
+#ssd-list { display: grid; gap: 10px; }
+.ssd-item { min-width: 0; display: grid; gap: 4px; }
+.ssd-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssd-icon { color: #38bdf8; }
+.ssd-item + .ssd-item { border-top: 1px solid var(--border); padding-top: 9px; }
